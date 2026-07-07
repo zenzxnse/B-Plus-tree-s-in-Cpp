@@ -1,0 +1,199 @@
+= 08. Going Further
+:toc: left
+:toclevels: 3
+:icons: font
+:sectnums:
+
+You have built a complete, correct, in-memory B+ tree. This document points at
+everything real database engines add on top, the honest limitations of what we
+built, some exercises, and where to read more. It is reading only; there is no
+companion program.
+
+== B+ trees in real systems
+
+The B+ tree is not a teaching toy; it is the dominant on-disk index structure in
+production databases and file systems. A few concrete examples (page sizes are the
+common defaults and are often configurable):
+
+[cols="1,3", options="header"]
+|===
+| System | How it uses B+ trees
+
+| PostgreSQL
+| The default index type is a B-tree index, implemented as a high-concurrency B+
+  tree (a Lehman-Yao style B-link tree). Pages are 8 KB by default.
+
+| MySQL / InnoDB
+| Tables are stored as a *clustered* B+ tree keyed on the primary key, so the rows
+  themselves live in the leaves. Secondary indexes are separate B+ trees. Pages
+  default to 16 KB.
+
+| SQLite
+| Stores each table as a B+ tree (row data in the leaves) and each index as a
+  B-tree. The default page size is 4 KB in recent versions.
+
+| Oracle, SQL Server, Db2
+| All use B+ tree indexes as their standard ordered index structure.
+
+| File systems
+| Many use B-tree or B+ tree variants for directories and file extents, including
+  NTFS, XFS, Btrfs (copy-on-write B-trees), and the extent trees of ext4. HFS+ and
+  APFS use B-trees.
+|===
+
+[NOTE]
+====
+I am confident about the broad picture above (these systems are B+ tree based and
+the listed default page sizes are correct as of writing), but exact internal
+details vary by version and are sometimes configurable. If a specific number
+matters for your work, check that system's current documentation rather than
+trusting a summary.
+====
+
+== What a production engine adds that we skipped
+
+Our tree is deliberately minimal so the algorithms stay visible. Turning it into a
+real storage engine means adding, roughly in order of importance:
+
+Paging and a buffer pool::
+  Real trees live on disk, one node per page (link:06-on-disk-pages.adoc[doc 06]).
+  A *buffer pool* caches hot pages in memory and decides what to evict, so the root
+  and upper levels are almost never re-read from disk. This is usually the single
+  biggest piece of engineering in a storage engine.
+
+Concurrency control::
+  Many threads must read and write the tree at once without corrupting it. The
+  classic technique is *latch crabbing* (also called lock coupling): descend while
+  holding a latch on the current node, acquire the child's latch, and only then
+  release the parent's, "crabbing" down the tree. The influential Lehman-Yao
+  *B-link tree* adds a right-link and a high key to each node so that searches can
+  proceed with very little locking even while splits happen concurrently.
+
+Durability and crash recovery::
+  A crash must never leave the tree corrupt. Engines use a *write-ahead log* (the
+  subject of the sibling LSM guide) plus careful ordering of page writes, and
+  techniques like *ARIES* for recovery. Copy-on-write B-trees (as in Btrfs) take a
+  different route, never overwriting a live page.
+
+Variable-length and compressed keys::
+  Real keys are strings of varying length, not fixed ints. This complicates
+  splitting (how much goes each way is now a byte-budget decision) and motivates
+  *prefix compression* (store each key as a delta from the previous one in a page)
+  and *suffix truncation* (a separator in an internal node only needs enough of the
+  key to distinguish the two sides, not the whole key). These raise fanout further.
+
+Bulk loading::
+  Building a tree by inserting keys one at a time, as we do, is slow if you already
+  have the data sorted. A *bulk load* builds the tree bottom-up: pack the sorted
+  data into full leaves, then build the layer of parents above them, and so on. It
+  is far faster and produces a denser tree.
+
+Fill factor::
+  Engines often leave some free space in each page on load (a *fill factor*, for
+  example filling pages to 70 percent) so that later inserts have room and trigger
+  fewer splits.
+
+Deletion in practice::
+  Many production B+ trees do not eagerly merge on every underflow. Merging is
+  subtle and contended, so some engines tolerate underfull nodes and reclaim space
+  lazily or during vacuum/rebuild. Our eager borrow-or-merge is the textbook
+  algorithm; real systems trade some of that tidiness for concurrency and speed.
+
+Clustered versus secondary indexes::
+  A *clustered* index stores the actual rows in the leaves (InnoDB does this on the
+  primary key). A *secondary* index stores, in its leaves, the indexed column plus a
+  reference back to the row. A *covering* index includes enough extra columns in the
+  leaf to answer a query without touching the base table at all.
+
+MVCC interaction::
+  Databases with *multi-version concurrency control* keep multiple versions of a row
+  so readers never block writers. This interacts with the index: the tree may point
+  at a version chain, and old versions must be cleaned up (Postgres calls this
+  vacuum).
+
+== Honest limitations of this repo
+
+Being clear about what we did *not* do is part of understanding the structure:
+
+* *Single threaded.* No latches, no concurrency safety at all.
+* *In memory.* Only link:06-on-disk-pages.adoc[doc 06] touches real pages, and only
+  to demonstrate serialization, not as a working paged engine.
+* *No durability.* Nothing is logged; a crash loses everything.
+* *Fixed-size int keys, unique keys.* No variable-length keys, no key compression,
+  and no support for duplicate keys (a real index often must allow them).
+* *A simplified minimum-fill rule.* We use `min_keys = floor((m-1)/2)` uniformly for
+  leaves and internal nodes, which is a valid and common teaching choice. Some texts
+  define the minimum in terms of *children* for internal nodes (`ceil(m/2)`
+  children), which differs slightly. The tree is a correct, balanced B+ tree either
+  way; just be aware the exact minimum is a convention, not a universal constant.
+* *Eager merging.* As noted above, we merge immediately on underflow, which is the
+  clean textbook behavior but not always what production systems do.
+
+Where the code makes a simplification, the comments say so, so you can tell the
+teaching shortcut from the real design.
+
+== When a B+ tree is the wrong choice
+
+B+ trees are a superb default, but not universal:
+
+* *Write-heavy workloads with random keys* suffer from write amplification because
+  the tree updates pages in place. An *LSM tree* is often the better fit; see the
+  sibling guide *lsm-tree-from-scratch* for the other side of this trade.
+* *Pure point-lookup workloads with no ordering or range needs* can be faster with a
+  *hash index*, which offers O(1) average lookups but cannot do range scans or
+  ordered iteration.
+* *Very small datasets that fit comfortably in memory* may not need the disk-oriented
+  machinery at all; an in-memory balanced BST or hash map is simpler.
+
+Knowing these boundaries is exactly the judgment a storage-engine builder needs.
+
+== Exercises
+
+In rough order of difficulty:
+
+. Add an `iterator` or a `for_each` that walks all keys in order using the leaf
+  chain (you already have the mechanism from doc 04).
+. Support *duplicate keys*, deciding carefully how search, range, and delete should
+  behave when several entries share a key.
+. Change the key type from `int` to `std::string` and make the node printing and
+  comparisons work with variable-length keys.
+. Implement *bulk loading*: given a sorted vector of pairs, build the tree
+  bottom-up and confirm with `validate()` that it beats repeated `put` calls on
+  speed while producing a valid tree.
+. Add a *fill factor* to bulk loading and to splits, and measure how it changes the
+  number of splits during a later batch of inserts.
+. Make the nodes actually live on disk: give each node a page id, store nodes in a
+  file, and add a small *buffer pool* that caches pages in memory. This is the big
+  one; it turns the toy into a real paged index.
+. Add *prefix compression* to leaves and *suffix truncation* to internal separators,
+  and measure the increase in fanout.
+. Make it *thread safe* with latch crabbing, then read the Lehman-Yao paper and try
+  the B-link approach.
+
+== References and further reading
+
+* Rudolf Bayer and Edward McCreight, "Organization and Maintenance of Large Ordered
+  Indexes" (1972), the paper that introduced the B-tree.
+* Douglas Comer, "The Ubiquitous B-Tree" (ACM Computing Surveys, 1979), a classic
+  and very readable survey, and the source of the B+ tree terminology's popularity.
+* Philip Lehman and S. Bing Yao, "Efficient Locking for Concurrent Operations on
+  B-Trees" (1981), the B-link tree and the basis of most concurrent implementations.
+* Goetz Graefe, "Modern B-Tree Techniques" (2011), a thorough survey of the many
+  optimizations real engines use.
+* Alex Petrov, *Database Internals* (2019), a book-length treatment of storage
+  engines including B+ trees and LSM trees side by side.
+* The CMU 15-445 Database Systems course materials, which cover B+ trees, buffer
+  pools, and concurrency in depth and are freely available online.
+* The sibling guide in this series, *lsm-tree-from-scratch*, for the write-optimized
+  counterpart to everything here.
+
+== Where to go next
+
+You have the whole picture: the intuition, the four operations, the on-disk
+reality, and a map of what production systems add. The best next step is to pick
+one exercise above and extend the capstone. Building the paged, on-disk version is
+the most instructive of all, because it forces you to confront the exact problem the
+B+ tree was invented to solve.
+
+* Back to the start: link:00-why-and-intuition.adoc[00. Why and Intuition]
+* The capstone code: `src/05_bplus_tree.cpp`

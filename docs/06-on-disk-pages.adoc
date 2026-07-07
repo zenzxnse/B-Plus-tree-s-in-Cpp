@@ -1,0 +1,143 @@
+= 06. On-Disk Pages
+:toc: left
+:toclevels: 3
+:icons: font
+:sectnums:
+
+Companion code: `src/06_disk_pages.cpp`
+
+[source,bash]
+----
+g++ -std=c++17 -O2 -o bin/06_disk_pages src/06_disk_pages.cpp
+./bin/06_disk_pages
+----
+
+== The reason the whole design exists
+
+Everything up to now treated the tree as an in-memory structure, so we could focus
+on the algorithms. But the B+ tree was invented for *disk*, and this document
+connects the algorithms back to the physical medium. Once you see the connection,
+every earlier design choice (huge nodes, high fanout, values only in leaves,
+linked leaves) stops being arbitrary and becomes the obvious consequence of one
+fact about disks.
+
+== A node is a page
+
+Databases do not read a byte or a key at a time. They read and write a fixed-size
+*page* (also called a *block*), the smallest unit the storage layer transfers.
+Common page sizes:
+
+[cols="1,2", options="header"]
+|===
+| System | Default page size
+
+| PostgreSQL | 8 KB
+| MySQL / InnoDB | 16 KB
+| SQLite | 4 KB (configurable, 512 bytes to 64 KB)
+| Many file systems | 4 KB
+|===
+
+The core mapping of an on-disk B+ tree is simply this:
+
+[IMPORTANT]
+====
+One node is one page. Each node is sized to fill exactly one disk page, and
+reading or writing a node means reading or writing that page. So the *height* of
+the tree is precisely the *number of page reads* a point lookup performs. Minimize
+height and you minimize disk I/O, which is the cost that actually matters.
+====
+
+== Serializing a node to a page
+
+To store a node on disk we lay its fields out as raw bytes inside a page-sized
+buffer. The companion code uses this layout for an internal node in a 4 KB page:
+
+[listing]
+----
+[ type    : 1 byte  ]   0 = internal, 1 = leaf
+[ nkeys   : 2 bytes ]   how many keys follow
+[ keys    : nkeys * 8 bytes ]        int64 keys
+[ childids: (nkeys+1) * 4 bytes ]    uint32 page ids of the children
+[ padding : up to the end of the page ]
+----
+
+Two details worth noting. First, children are stored as *page ids* (small integers
+naming other pages), not as memory pointers, because a pointer is meaningless once
+the data is on disk and reloaded elsewhere; the id is how one page refers to
+another. Second, a real *leaf* page would additionally store the values (or row
+locators) and the page id of the *next* leaf, which is how the leaf chain from
+link:04-range-scans-and-leaf-links.adoc[doc 04] survives on disk.
+
+The demo serializes a node, writes the page to a file, reads it back, and
+deserializes it, confirming the round trip is exact. That is all "a node is a page"
+really means: structured bytes, written and read as one unit.
+
+== Fanout: where shallowness comes from
+
+Now the payoff. How many children fit in one page? Each key costs its own bytes and
+brings one more child pointer with it, so with a page of `P` bytes, keys of `K`
+bytes, and child pointers of `4` bytes, the number of keys that fit is roughly:
+
+[listing]
+----
+max_keys = (P - header - one_pointer) / (K + 4)
+fanout   = max_keys + 1
+----
+
+The demo computes this for realistic sizes and then reports the resulting tree
+height for one million and one billion keys. Its output looks like this:
+
+[cols="1,1,1,1,1", options="header"]
+|===
+| page | key | fanout | height for 1e6 | height for 1e9
+
+| 4 KB  | 8  | 341  | 3 | 4
+| 8 KB  | 8  | 683  | 3 | 4
+| 16 KB | 8  | 1365 | 2 | 3
+| 8 KB  | 16 | 410  | 3 | 4
+| 16 KB | 32 | 455  | 3 | 4
+|===
+
+[IMPORTANT]
+====
+Read that table slowly. With an 8 KB page and 8-byte keys, one internal node points
+to about 683 children. That fanout is so high that a *billion* keys fit in a tree
+only about *four levels deep*, so a point lookup reads at most four pages. This is
+the entire reason databases are built on the B-tree family: the index is shallow,
+so queries are cheap in the currency that matters, which is page reads, not key
+comparisons.
+====
+
+Contrast this with the binary search tree from
+link:00-why-and-intuition.adoc[doc 00]: a billion keys in a BST is about 30 levels,
+so about 30 page reads per lookup. The B+ tree does the same job in four. The only
+difference is fanout, and fanout comes from making each node a big, page-filling
+node instead of a two-child node.
+
+== Why values in leaves raises fanout further
+
+Here is where the B+ tree's "values only in leaves" choice pays off in page terms.
+Because internal nodes store *only keys and child ids*, and never values, they pack
+in the maximum possible number of signposts per page. If internal nodes also had to
+store values (as a plain B-tree does), each entry would be larger, fewer would fit
+per page, fanout would drop, and the tree would be taller. Moving all values to the
+leaves keeps the internal nodes lean and the tree as shallow as possible.
+
+== Range scans as sequential page reads
+
+The leaf chain also takes on a physical meaning here. Each leaf page holds the page
+id of the next leaf, so a range scan reads one leaf page, follows the id to the
+next, and so on. If the leaves were laid out in order on disk, this is a
+*sequential* read, the fastest access pattern a disk offers, far cheaper than
+jumping to scattered locations. So the "+" of the B+ tree is not just an in-memory
+convenience; it turns ordered scans into the disk's favorite kind of work.
+
+== Where to go next
+
+That completes the technical arc: from the intuition, through the four operations,
+to the physical pages that motivate the whole structure. The remaining documents
+are references: a glossary of every term, and a guide to what real systems add on
+top and where to learn more.
+
+* Next: link:07-glossary.adoc[07. Glossary]
+* Previous: link:05-putting-it-together.adoc[05. Putting It Together]

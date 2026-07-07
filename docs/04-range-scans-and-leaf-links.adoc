@@ -1,0 +1,106 @@
+= 04. Range Scans and Leaf Links
+:toc: left
+:toclevels: 3
+:icons: font
+:sectnums:
+
+Companion code: `src/04_range_scan.cpp`
+
+[source,bash]
+----
+g++ -std=c++17 -O2 -o bin/04_range_scan src/04_range_scan.cpp
+./bin/04_range_scan
+----
+
+== The "+" in B+ tree, made concrete
+
+This is the feature that distinguishes a B+ tree from an ordinary balanced tree,
+and the reason databases prefer it. Every leaf points to the next leaf to its
+right, forming a singly linked list threaded through the bottom of the tree. Once
+you know where a range begins, you can read the whole range by walking that list,
+never touching the internal nodes again.
+
+A *range scan* answers "give me every key from `lo` up to `hi`, in order". It is
+one of the most common database operations: all orders between two dates, all rows
+with an id in a window, the next page of results after the last one you showed.
+
+== How the scan works
+
+The scan is two moves:
+
+. *Descend once* from the root to the leaf that could contain `lo`. This costs
+  O(height), exactly like a point lookup.
+. *Walk right* along the leaf chain, emitting every key in `[lo, hi)`, until you
+  reach a leaf whose largest key is at or beyond `hi`. This costs O(number of
+  results). No further tree navigation happens.
+
+[source,cpp]
+----
+// Step 1: one descent to the leaf that could contain lo
+Node* n = root_;
+while (!n->leaf)
+    n = n->children[upper_bound(n->keys, lo)];
+
+// Step 2: stroll right along the leaf chain
+while (n) {
+    for (int i = 0; i < n->keys.size(); ++i)
+        if (n->keys[i] >= lo && n->keys[i] < hi) emit(n->keys[i], n->values[i]);
+    if (!n->keys.empty() && n->keys.back() >= hi) break;  // nothing later can help
+    n = n->next;                                          // follow the link
+}
+----
+
+[IMPORTANT]
+====
+The cost of a range scan is "one descent plus the number of results", not "one
+lookup per result". Without the leaf links, returning k results in order would
+mean k separate traversals or a full in-order tree walk with constant up-and-down
+pointer chasing across levels. The leaf chain collapses all of that into a single
+straight-line walk. That is the entire payoff of the "+".
+====
+
+== Why a plain balanced tree is worse at this
+
+In an ordinary balanced binary search tree (or a plain B-tree, where values live
+in internal nodes too), the keys of a range are scattered across many levels. To
+visit them in order you perform an in-order traversal, which repeatedly climbs from
+a node up to its parent and back down into the next subtree. Every "find the next
+key in order" step may cross several levels. It works, but it touches far more
+nodes, and on disk that means far more page reads.
+
+The B+ tree sidesteps all of it by keeping every value in the leaves and stringing
+the leaves together. Successive keys are physically neighbors along one chain, so
+"the next key in order" is almost always just "the next slot in this leaf", and
+occasionally "follow one `next` pointer to the adjacent leaf".
+
+[NOTE]
+====
+On disk this is even better than it sounds. Because a leaf stores the page id of
+the next leaf, a range scan reads leaf pages one after another. If the leaves were
+written in order, that is a *sequential* read, the single fastest access pattern a
+disk offers. Doc 06 revisits this in page terms.
+====
+
+== Reading the output
+
+The demo loads the multiples of 3 up to 60 into an order-5 tree, prints the leaf
+chain, then runs several range scans, reporting for each how many keys it returned
+and how many leaves it touched:
+
+* `range [20, 40)` returns the multiples of 3 in that window and touches only the
+  handful of leaves those keys span.
+* `range [45, 100)` runs off the end of the data; it simply stops when the chain
+  ends, having touched only the leaves at the tail.
+* `range [31, 32)` is empty (no multiple of 3 there). It still costs just a descent
+  and a short hop: it lands in the leaf just left of the gap, steps once, and
+  stops. The cost tracks the results (zero here) plus a small constant, never the
+  size of the tree.
+
+== Where to go next
+
+You have now seen all four operations: search, insert, delete, and range scan.
+The next document assembles them into one complete, self-contained B+ tree class
+you can use as an ordered map.
+
+* Next: link:05-putting-it-together.adoc[05. Putting It Together]
+* Previous: link:03-deletion-and-merging.adoc[03. Deletion and Merging]

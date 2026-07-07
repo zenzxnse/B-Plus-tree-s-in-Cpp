@@ -1,0 +1,157 @@
+= 02. Insertion and Splits
+:toc: left
+:toclevels: 3
+:icons: font
+:sectnums:
+
+Companion code: `src/02_bplus_insert.cpp`
+
+[source,bash]
+----
+g++ -std=c++17 -O2 -o bin/02_bplus_insert src/02_bplus_insert.cpp
+./bin/02_bplus_insert
+----
+
+== The one operation that keeps the tree balanced
+
+A B+ tree stays perfectly balanced without any manual rebalancing. The single
+mechanism responsible is the *split*: when a node overflows, it divides in two and
+hands a separator key up to its parent. Splits are the entire reason every leaf
+always ends at the same depth.
+
+Inserting a key has three steps:
+
+. *Find the leaf* where the key belongs, the same downward walk as a search.
+. *Insert in sorted position* into that leaf.
+. *If the leaf now overflows* (more than m-1 keys, where m is the order), *split*
+  it, and let the split ripple upward as far as it needs to.
+
+== Splitting a leaf: copy the separator up
+
+When a leaf has too many keys, we cut it in half. The left half stays; the right
+half moves into a brand new leaf. We then need to tell the parent about the new
+leaf, so we hand up a *separator*: the first key of the new right leaf. Any future
+search for a key at least that large will be routed into the new leaf.
+
+[IMPORTANT]
+====
+A leaf split *copies* the separator up. The first key of the right leaf appears
+both as a signpost in the parent *and* as a real key in the leaf. That is correct:
+the value for that key lives in the leaf and must stay there, so the separator in
+the parent is only a routing copy.
+====
+
+Here is the leaf split from the code. Notice the new leaf is spliced into the leaf
+chain by fixing the `next` pointers, so the chain stays intact:
+
+[source,cpp]
+----
+int mid = n->keys.size() / 2;
+Node* r = new Node(true);
+r->keys.assign(n->keys.begin() + mid, n->keys.end());
+r->values.assign(n->values.begin() + mid, n->values.end());
+n->keys.resize(mid); n->values.resize(mid);
+r->next = n->next; n->next = r;      // keep the leaf chain linked
+return {true, r->keys.front(), r};   // copy the right leaf's first key UP
+----
+
+== Splitting an internal node: move the separator up
+
+Handing a separator up to a parent may overflow that parent too. When an internal
+node overflows, it also splits, but with one crucial difference: the middle key
+*moves* up instead of being copied.
+
+[IMPORTANT]
+====
+A leaf split *copies* the separator up; an internal split *moves* the middle key
+up. Why the difference? A leaf holds real data, so the key must remain in the
+leaf. An internal key is only a signpost, so once it moves up to do its routing
+job in the parent, it must *not* be left behind, or it would appear twice and
+route incorrectly.
+====
+
+[source,cpp]
+----
+int mid = n->keys.size() / 2;
+int up = n->keys[mid];               // this key MOVES up (not copied)
+Node* r = new Node(false);
+r->keys.assign(n->keys.begin() + mid + 1, n->keys.end());
+r->children.assign(n->children.begin() + mid + 1, n->children.end());
+n->keys.resize(mid); n->children.resize(mid + 1);
+return {true, up, r};
+----
+
+== Growing taller: the root split
+
+The ripple stops at whichever ancestor has room to absorb the pushed-up separator
+without overflowing. But what if the ripple reaches the *root* and the root itself
+overflows and splits? Then there is no parent to hand the separator to, so we
+create one:
+
+[source,cpp]
+----
+Split s = insert_rec(root_, key, value);
+if (s.did) {                       // the root split
+    Node* nr = new Node(false);
+    nr->keys.push_back(s.sep);
+    nr->children.push_back(root_);
+    nr->children.push_back(s.right);
+    root_ = nr;                    // a brand new root, one level taller
+}
+----
+
+[NOTE]
+====
+Creating a new root is the *only* way a B+ tree gets taller, and it adds exactly
+one level to the *whole* tree at once. Because the new level sits on top and all
+old leaves keep their relative depth, every leaf stays at the same depth. That is
+the structural reason a B+ tree is always perfectly balanced: it never lengthens
+one branch, it only occasionally raises the entire ceiling.
+====
+
+== The recursive shape of insert
+
+The companion code writes insert as a single recursive function that returns a
+small struct saying "did I split, and if so here is the separator and the new
+right node". Each caller absorbs a child's split, and if that makes the caller
+overflow, it splits and reports its own split upward. This is a clean way to
+express "the split ripples up until someone has room":
+
+[source,cpp]
+----
+struct Split { bool did = false; int sep = 0; Node* right = nullptr; };
+
+Split insert_rec(Node* n, int key, const std::string& value) {
+    if (n->leaf) { /* insert; split leaf if overflow; return the split */ }
+    int ci = /* which child covers key */;
+    Split s = insert_rec(n->children[ci], key, value);
+    if (!s.did) return {};                      // child did not split; done
+    // absorb the child's pushed-up separator and new right child
+    n->keys.insert(n->keys.begin() + ci, s.sep);
+    n->children.insert(n->children.begin() + ci + 1, s.right);
+    if (n->keys.size() <= max_keys()) return {}; // we have room; done
+    /* otherwise split this internal node and return our own split */
+}
+----
+
+== Reading the output
+
+The demo inserts fifteen keys one at a time and prints the tree after each. Watch
+for these annotated events:
+
+* `(leaf split: new signpost X copied up)` when a leaf overflows and hands its
+  first-right key up.
+* `(internal split: middle key X moved up)` when an internal node overflows.
+* `(root split: tree grew to height N)` on the rare insert that raises the ceiling.
+
+Run it and confirm the final line: every leaf ended at the same depth, and you
+never once balanced the tree by hand. Splits did all of it.
+
+== Where to go next
+
+Insertion grows and reshapes the tree upward. Deletion is the mirror image, and it
+is trickier: nodes can become too empty, and we repair them by borrowing from a
+neighbor or merging two nodes back into one.
+
+* Next: link:03-deletion-and-merging.adoc[03. Deletion and Merging]
+* Previous: link:01-node-anatomy-and-search.adoc[01. Node Anatomy and Search]

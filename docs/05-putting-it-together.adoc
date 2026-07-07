@@ -1,0 +1,115 @@
+= 05. Putting It Together
+:toc: left
+:toclevels: 3
+:icons: font
+:sectnums:
+
+Companion code: `src/05_bplus_tree.cpp`
+
+[source,bash]
+----
+g++ -std=c++17 -O2 -o bin/05_bplus_tree src/05_bplus_tree.cpp
+./bin/05_bplus_tree
+----
+
+== One class, every operation
+
+This is the capstone. It gathers the four operations from the earlier files into a
+single `BPlusTree` class that behaves as an ordered key/value map:
+
+[cols="1,3", options="header"]
+|===
+| Method | What it does
+
+| `put(key, value)`
+| Insert a new key or overwrite an existing one (link:02-insertion-and-splits.adoc[doc 02]).
+
+| `get(key, out)`
+| Point lookup; returns true and fills `out` on a hit (link:01-node-anatomy-and-search.adoc[doc 01]).
+
+| `contains(key)`
+| Convenience wrapper over `get`.
+
+| `erase(key)`
+| Delete a key; returns whether it existed (link:03-deletion-and-merging.adoc[doc 03]).
+
+| `range(lo, hi)`
+| All pairs with `lo <= key < hi`, in order (link:04-range-scans-and-leaf-links.adoc[doc 04]).
+
+| `size()`, `height()`
+| The number of keys, and the number of levels.
+
+| `validate()`
+| Checks every B+ tree invariant; returns "" if the tree is well formed.
+|===
+
+Keys are `int` and values are `std::string` here, but that is just a concrete
+choice for the demo. The structure is exactly the one a database uses for a
+primary-key index: a balanced, ordered map with fast point and range access.
+
+== The invariant checker earns its keep
+
+The `validate()` method is worth studying on its own, because it is both a test
+and a precise statement of what "a correct B+ tree" means. It verifies:
+
+* keys are sorted within every node, and each key falls inside the range its
+  ancestors' signposts promised;
+* every leaf sits at the same depth (the balance property);
+* every non-root node holds between the minimum and maximum number of keys;
+* every internal node has exactly one more child than it has keys;
+* the leaf chain visits every key exactly once in strictly increasing order, and
+  the total matches `size()`.
+
+[TIP]
+====
+An invariant checker like this is the best friend you have when implementing a
+tree. If you modify the code and a `validate()` call starts returning an error,
+you have caught the bug at the exact operation that introduced it, instead of much
+later when a lookup mysteriously returns the wrong answer. The demo calls
+`validate()` after every milestone for exactly this reason.
+====
+
+== What the demo exercises
+
+The `main` in the companion file runs the whole structure through its paces and
+checks correctness as it goes:
+
+. Inserts 500 keys and reports that they fit in a tree only a handful of levels
+  deep, the shallowness that makes B+ trees fast.
+. Performs point lookups, including a miss on a key that was never inserted.
+. Overwrites an existing key and confirms `size()` does not change, proving an
+  overwrite is not an insert.
+. Runs a range scan over a window of keys.
+. Deletes a large block of keys and revalidates, confirming the tree stays balanced
+  and that deleted keys are gone while survivors remain.
+. Runs a range scan across the boundary of the deleted region, showing the surviving
+  keys come back in order.
+
+Every "valid = yes" line in the output is the invariant checker confirming the tree
+is well formed at that point.
+
+== From this toy to a real engine
+
+This capstone is a faithful in-memory model, but a production on-disk B+ tree adds
+several things this one leaves out on purpose, to stay readable:
+
+* *Nodes are pages.* Each node is serialized to a fixed-size disk page and read or
+  written as a unit. The order is chosen so one node fills one page, which is the
+  subject of link:06-on-disk-pages.adoc[doc 06].
+* *A buffer pool* caches hot pages in memory so repeated lookups do not re-read the
+  disk.
+* *Concurrency control* (latching, often "latch crabbing") lets many threads read
+  and write safely at once.
+* *Durability* comes from a write-ahead log and careful page-write ordering, so a
+  crash cannot corrupt the tree.
+
+Those are the topics of link:08-going-further.adoc[doc 08]. The core algorithms,
+though, the ones that make it a B+ tree, are exactly the ones in this file.
+
+== Where to go next
+
+You have a complete, working B+ tree. The last technical document connects it to
+the physical reason the whole design exists: fitting nodes onto disk pages.
+
+* Next: link:06-on-disk-pages.adoc[06. On-Disk Pages]
+* Previous: link:04-range-scans-and-leaf-links.adoc[04. Range Scans and Leaf Links]

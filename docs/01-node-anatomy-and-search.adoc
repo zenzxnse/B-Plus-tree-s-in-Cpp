@@ -1,0 +1,138 @@
+= 01. Node Anatomy and Search
+:toc: left
+:toclevels: 3
+:icons: font
+:sectnums:
+
+Companion code: `src/01_node_anatomy.cpp`
+
+[source,bash]
+----
+g++ -std=c++17 -O2 -o bin/01_node_anatomy src/01_node_anatomy.cpp
+./bin/01_node_anatomy
+----
+
+== Two kinds of node
+
+A B+ tree is built from nodes of two kinds, and keeping them straight is most of
+the battle:
+
+* An *internal node* holds *keys and child pointers, but no values*. Its keys are
+  *signposts*: they exist only to tell a search which child to descend into. An
+  internal node with k keys has k+1 children.
+* A *leaf node* holds *keys and their values*, the actual data. Leaves hold no
+  child pointers, but each leaf holds one extra pointer: `next`, linking it to the
+  leaf immediately to its right. Those links form the leaf chain used for range
+  scans (link:04-range-scans-and-leaf-links.adoc[doc 04]).
+
+In the code we use one struct with a `leaf` flag, which keeps the example short:
+
+[source,cpp]
+----
+struct Node {
+    bool leaf;
+    std::vector<int> keys;           // signposts (internal) or real keys (leaf)
+    std::vector<std::string> values; // leaf only: values[i] goes with keys[i]
+    std::vector<Node*> children;     // internal only: children[i] is a subtree
+    Node* next = nullptr;            // leaf only: the next leaf to the right
+};
+----
+
+[NOTE]
+====
+This is the defining difference from a plain B-tree, where every node stores
+values. In a B+ tree the internal nodes are pure routing structure. That is what
+lets them pack in more signposts, raising fanout and lowering height, and it is
+what makes the leaf chain possible.
+====
+
+== Order and fanout
+
+The *order* m of a B+ tree is the maximum number of children an internal node may
+have. It follows that a node holds at most m-1 keys. The companion code uses order
+4, so at most 3 keys per node, which is small enough to draw on screen. Real trees
+use an order in the hundreds (link:06-on-disk-pages.adoc[doc 06] explains why).
+
+*Fanout* is the actual number of children a node has right now, which is at most
+the order. High fanout is the whole point: it is what makes the tree shallow.
+
+== The example tree
+
+The program builds this fixed tree by hand (no insertion logic yet) so you can
+study its shape. It has a root and four leaves:
+
+[listing]
+----
+                    root: [ 9 | 20 | 30 ]
+                     /       |      |       \
+             [1 4]    [9 10 11]   [20 25]    [30 40 55]
+----
+
+The root's three signposts split the key space into four ranges, one per child:
+keys below 9, keys 9 to 19, keys 20 to 29, and keys 30 and up. The leaves are also
+chained left to right: `[1 4] -> [9 10 11] -> [20 25] -> [30 40 55]`.
+
+[IMPORTANT]
+====
+The signpost 9 appears in the root *and* as a real key in a leaf. That is normal
+and correct in a B+ tree: an internal key is a *copy* used for routing, while the
+real key/value always lives in a leaf. This duplication is exactly why leaf splits
+"copy up" rather than "move up", a distinction you will meet in
+link:02-insertion-and-splits.adoc[doc 02].
+====
+
+== How search works
+
+Searching for a key is a walk from the root to one leaf:
+
+. At each *internal* node, find the first signpost strictly greater than your key.
+  The child sitting in that slot covers your key's range. Descend into it.
+. When you reach a *leaf*, binary-search it for the exact key. If it is there, you
+  have your value; if not, the key does not exist anywhere in the tree.
+
+The routing step uses `std::upper_bound`, which finds the first key strictly
+greater than the search key. Its position is exactly the index of the child to
+descend into:
+
+[source,cpp]
+----
+while (!n->leaf) {
+    int i = std::upper_bound(n->keys.begin(), n->keys.end(), key) - n->keys.begin();
+    n = n->children[i];   // descend into the covering child
+}
+----
+
+Because each step drops one level and the tree is balanced, a search always
+touches exactly *height* nodes, ending at exactly one leaf. That is the promise of
+the structure: every lookup costs the same, and that cost is the (small) height.
+
+[NOTE]
+====
+`std::upper_bound` and `std::lower_bound` are the standard library's binary
+searches over a sorted range. `lower_bound(key)` returns the first position not
+less than `key` (where the key is, or would be inserted). `upper_bound(key)`
+returns the first position strictly greater than `key`. Search uses `upper_bound`
+to route in internal nodes and `lower_bound` to locate the exact slot in a leaf.
+====
+
+== Reading the output
+
+When you run it, watch these moments:
+
+* The tree prints level by level, showing the single internal root over the four
+  leaves, then prints the leaf chain with values attached.
+* `search(10)` routes past signpost 9 (10 is not less than 9) but not past 20, so
+  it lands in the second leaf `[9 10 11]` and finds `jade`.
+* `search(7)` routes into the *first* leaf `[1 4]`, because 7 is below the first
+  signpost 9. It does not find 7 there and correctly reports "not present".
+  `search(100)` routes to the rightmost leaf `[30 40 55]` and also fails cleanly.
+  Both failures still touched exactly one leaf, the same cost as a successful
+  lookup.
+
+== Where to go next
+
+You can now read a B+ tree and search it. Next we build one from nothing, inserting
+keys one at a time and watching the tree keep itself balanced through splits.
+
+* Next: link:02-insertion-and-splits.adoc[02. Insertion and Splits]
+* Previous: link:00-why-and-intuition.adoc[00. Why and Intuition]

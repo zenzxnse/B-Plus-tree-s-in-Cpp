@@ -1,0 +1,178 @@
+= 07. Glossary
+:toc: left
+:toclevels: 3
+:icons: font
+:sectnums:
+
+Every term and abbreviation used in this repo, defined in one place. Terms are
+grouped roughly by theme rather than alphabetized, so related ideas sit together.
+
+== The structure itself
+
+B+ tree::
+  A balanced, high-fanout search tree in which all values live in the leaves and
+  the leaves are linked in a sorted chain. The standard on-disk index structure of
+  relational databases and many file systems. The "B" is inherited from the B-tree;
+  the "+" marks the leaf-only values and the linked leaves.
+
+B-tree::
+  The original balanced, high-fanout tree (Bayer and McCreight, 1972). Like a B+
+  tree but stores values in *every* node, internal and leaf, and does not link the
+  leaves. The B+ tree is a refinement of it. Note that "B-tree" is often used
+  loosely to mean the whole family, including B+ trees.
+
+node::
+  One vertex of the tree, holding a sorted run of keys. In this repo a node is
+  either internal or a leaf. On disk, one node occupies one page.
+
+internal node::
+  A node that holds keys and child pointers but *no values*. Its keys are signposts
+  that route a search to the correct child. An internal node with k keys has k+1
+  children.
+
+leaf node (leaf)::
+  A node that holds keys and their associated values, the actual data. Leaves have
+  no children, but each leaf links to the next leaf to its right.
+
+root::
+  The topmost node, where every search begins. The root is special: it is exempt
+  from the minimum-fill rule, so the tree can shrink. It is the only node with no
+  parent.
+
+== Keys, order, and shape
+
+key::
+  The value a search looks up and that the tree keeps sorted. In a leaf a key is
+  paired with a value; in an internal node a key is a signpost only.
+
+value::
+  The data stored under a key. In a B+ tree values live only in leaves. In a real
+  database the "value" is often a row or a pointer to a row.
+
+signpost key (separator key)::
+  A key stored in an internal node purely to route searches. It marks the boundary
+  between two children: keys below it go to the left child, keys at or above it go
+  to the right. It may be a copy of a real key that also lives in a leaf.
+
+order::
+  The maximum number of children an internal node may have, written m in this repo.
+  It implies a maximum of m-1 keys per node. Real trees use an order in the hundreds
+  so that one node fills one page.
+
+fanout::
+  The actual number of children a node has, at most the order. High fanout is the
+  property that makes the tree shallow. Often used loosely to mean "the order" or
+  "the typical branching factor".
+
+height::
+  The number of levels from the root down to the leaves. In a B+ tree every leaf is
+  at the same height, and on disk the height equals the number of page reads per
+  point lookup.
+
+balanced::
+  The property that every leaf is at the same depth. A B+ tree maintains this
+  automatically through splits (on insert) and merges (on delete), so lookups have
+  uniform cost.
+
+leaf chain::
+  The singly linked list formed by each leaf's pointer to the next leaf. It lets a
+  range scan walk keys in order without revisiting internal nodes. The defining
+  feature behind the "+".
+
+invariant::
+  A property that must hold after every operation for the tree to be correct: all
+  leaves at equal depth, every non-root node between the minimum and maximum fill,
+  keys sorted and within their signpost bounds, and the leaf chain complete and
+  increasing. The `validate()` method checks all of them.
+
+== Operations
+
+search (point lookup)::
+  Finding the value for a single key by descending from the root to one leaf, then
+  binary-searching that leaf. Costs O(height).
+
+range scan::
+  Retrieving every key in an interval `[lo, hi)` in sorted order: one descent to the
+  starting leaf, then a walk along the leaf chain. Costs O(height + number of
+  results).
+
+split::
+  The insert-time repair. When a node overflows (exceeds m-1 keys) it divides into
+  two, handing a separator up to the parent. A *leaf split copies* the separator up
+  (the key stays in the leaf too); an *internal split moves* the middle key up (it
+  does not stay behind).
+
+overflow::
+  The condition, after an insert, of a node holding more than the maximum number of
+  keys. Repaired by a split.
+
+root split::
+  A split that reaches the root and creates a new root above it. The only way a B+
+  tree grows taller, and it adds one level to the whole tree at once.
+
+underflow::
+  The condition, after a delete, of a non-root node holding fewer than the minimum
+  number of keys. Repaired by a borrow or a merge.
+
+borrow (rotate)::
+  The cheaper delete-time repair. An underfull node takes one key from an adjacent
+  sibling that has more than the minimum, rotating it through the parent and
+  updating the parent's separator. The repair stops immediately.
+
+merge (coalesce)::
+  The delete-time repair used when no sibling can spare a key. Two nodes are folded
+  into one. For internal nodes the parent's separator is pulled down between the
+  halves. A merge removes a child from the parent, so it can cascade upward.
+
+root shrink::
+  When merges leave an internal root with a single child, that child becomes the new
+  root and the tree loses a level. The mirror image of a root split, and the only
+  way a B+ tree gets shorter.
+
+== On-disk terms
+
+page (block)::
+  The fixed-size unit a database reads from and writes to disk (commonly 4 KB, 8 KB,
+  or 16 KB). One B+ tree node is stored in one page.
+
+page id::
+  A small integer naming a page, used inside a node to refer to a child page or the
+  next leaf. On disk, page ids replace the in-memory pointers, because raw pointers
+  are meaningless once data is written and reloaded.
+
+serialize / deserialize::
+  Converting a node's fields to and from the raw bytes of a page. Serialization
+  writes the node into a page buffer; deserialization reconstructs the node from
+  page bytes read off disk.
+
+buffer pool::
+  The in-memory cache of recently used pages that a real engine keeps, so that hot
+  nodes (especially the root and upper levels) are not re-read from disk on every
+  lookup. Not implemented in this repo; see link:08-going-further.adoc[doc 08].
+
+== Related structures and concepts
+
+binary search tree (BST)::
+  A tree where each node has at most two children, smaller keys left and larger
+  right. Excellent in memory (`std::map` is a balanced BST) but too tall for disk,
+  which is the problem the B+ tree solves.
+
+LSM tree (Log-Structured Merge-tree)::
+  A write-optimized storage design that buffers writes in memory and flushes them to
+  disk sequentially, the counterpart to the read-and-update-optimized B+ tree. See
+  the sibling guide *lsm-tree-from-scratch*.
+
+write amplification::
+  The effect where a small logical write causes a larger amount of physical writing.
+  B+ trees can suffer from it under heavy random in-place updates, which is a
+  motivation for LSM trees.
+
+O(log n)::
+  The standard notation for a cost that grows with the logarithm of the data size.
+  A B+ tree's search, insert, and delete are all O(log n), and the high fanout makes
+  the logarithm's base large, which is why the height stays tiny.
+
+== Where to go next
+
+* Next: link:08-going-further.adoc[08. Going Further]
+* Back to the start: link:00-why-and-intuition.adoc[00. Why and Intuition]

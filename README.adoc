@@ -1,0 +1,184 @@
+= B+ Trees From Scratch: A Beginner's Guide for Database Engine Builders
+:toc: left
+:toclevels: 3
+:icons: font
+:source-highlighter: rouge
+:sectnums:
+
+A hands-on, from-zero introduction to the *B+ tree*, the index structure that
+sits underneath nearly every relational database and many file systems. By the
+end you will understand how the pieces fit together, and you will have a small but
+genuinely working, balanced, ordered key/value store written in plain C++ that you
+compiled and ran yourself.
+
+[NOTE]
+====
+*B+ tree* is a balanced, high-fanout search tree that keeps all values in its
+leaves and links those leaves in a sorted chain. We expand and explain that idea,
+and every abbreviation, the first time it appears. If you ever hit a term you do
+not recognize, jump to the link:docs/07-glossary.adoc[Glossary].
+====
+
+This repo is the read-and-update-optimized companion to its sibling,
+*lsm-tree-from-scratch*, which covers the write-optimized LSM tree. Reading both
+gives you the two great families of storage structure and the judgment to choose
+between them.
+
+== Who this is for
+
+This repo assumes very little. You are a good fit if:
+
+* You can read basic C++ (functions, classes, loops, `std::vector`, `std::string`).
+* You know what a *key/value pair* is (a name and the data stored under it).
+* You have heard of a *binary search tree* but have never really built an on-disk
+  index, or never thought hard about how a database finds a row quickly.
+
+You do *not* need any prior database internals knowledge. We start from why simpler
+structures fail on disk and build up. If you have written a tree before, great, you
+will move faster, but it is not required.
+
+== What you will build
+
+A complete in-memory B+ tree, one concept at a time:
+
+* The two *node* types (internal signpost nodes and leaf data nodes) and *search*.
+* *Insertion* with node *splits*, the mechanism that keeps the tree balanced.
+* *Deletion* with *borrow* and *merge*, the mechanism that keeps it at least half full.
+* *Range scans* over the linked *leaf chain*, the feature behind the "+".
+* A full capstone `BPlusTree` class usable as an ordered map, with an invariant checker.
+* The *on-disk page* view that explains why the whole structure is shaped as it is.
+
+It is small enough to read in an afternoon and real enough that the same ideas power
+PostgreSQL, MySQL/InnoDB, SQLite, Oracle, and SQL Server.
+
+== The learning path
+
+Read the docs in order. Each one explains an idea, then points you at a C++ file you
+can compile and run to see that idea working.
+
+[cols="1,3,2", options="header"]
+|===
+| Doc | What it covers | Run this
+
+| link:docs/00-why-and-intuition.adoc[00. Why and Intuition]
+| Why simpler structures fail on disk, the high-fanout insight, B-tree vs B+ tree.
+| (reading only)
+
+| link:docs/01-node-anatomy-and-search.adoc[01. Node Anatomy and Search]
+| Internal vs leaf nodes, signpost keys, and how a search descends.
+| `bin/01_node_anatomy`
+
+| link:docs/02-insertion-and-splits.adoc[02. Insertion and Splits]
+| Inserting into a leaf, splitting on overflow, and how the tree grows taller.
+| `bin/02_bplus_insert`
+
+| link:docs/03-deletion-and-merging.adoc[03. Deletion and Merging]
+| Underflow, borrowing from a sibling, merging, and how the tree gets shorter.
+| `bin/03_bplus_delete`
+
+| link:docs/04-range-scans-and-leaf-links.adoc[04. Range Scans and Leaf Links]
+| The linked leaf chain and the fast ordered range scan it enables.
+| `bin/04_range_scan`
+
+| link:docs/05-putting-it-together.adoc[05. Putting It Together]
+| The complete B+ tree class and its invariant checker.
+| `bin/05_bplus_tree`
+
+| link:docs/06-on-disk-pages.adoc[06. On-Disk Pages]
+| One node per page, fanout arithmetic, and why the tree is wide and shallow.
+| `bin/06_disk_pages`
+
+| link:docs/07-glossary.adoc[07. Glossary]
+| Every term and abbreviation, defined.
+| (reference)
+
+| link:docs/08-going-further.adoc[08. Going Further]
+| Real systems, what we skipped, when not to use a B+ tree, and exercises.
+| (reading only)
+|===
+
+== Repo layout
+
+[listing]
+----
+bplus-tree-from-scratch/
+├── README.adoc                        <- you are here
+├── Makefile                           <- builds every example into bin/
+├── docs/                              <- the guide, in reading order
+│   ├── 00-why-and-intuition.adoc
+│   ├── 01-node-anatomy-and-search.adoc
+│   ├── 02-insertion-and-splits.adoc
+│   ├── 03-deletion-and-merging.adoc
+│   ├── 04-range-scans-and-leaf-links.adoc
+│   ├── 05-putting-it-together.adoc
+│   ├── 06-on-disk-pages.adoc
+│   ├── 07-glossary.adoc
+│   └── 08-going-further.adoc
+└── src/                               <- one runnable C++ file per concept
+    ├── 01_node_anatomy.cpp
+    ├── 02_bplus_insert.cpp
+    ├── 03_bplus_delete.cpp
+    ├── 04_range_scan.cpp
+    ├── 05_bplus_tree.cpp              <- the capstone: a complete B+ tree map
+    └── 06_disk_pages.cpp
+----
+
+[TIP]
+====
+Each `.cpp` file is *self-contained* and has its own `main()`. That is on purpose:
+you can open any one of them, read it top to bottom, compile it alone, and run it.
+Files 02 through 05 each re-declare the tree code they need so they stand on their
+own. A real codebase would share one copy; we favor "readable in isolation" over
+"no duplication" because this is a teaching repo.
+====
+
+== Build and run
+
+You need a C++ compiler that supports C++17 (for example `g++` 7 or newer, or
+`clang++` 5 or newer). There are no external libraries to install.
+
+=== Using the Makefile
+
+[source,bash]
+----
+make            # compiles every example into ./bin
+make run        # compiles, then runs each example in order
+make clean      # deletes ./bin and any stray data files
+----
+
+=== Compiling one file by hand
+
+[source,bash]
+----
+g++ -std=c++17 -O2 -o bin/01_node_anatomy src/01_node_anatomy.cpp
+./bin/01_node_anatomy
+----
+
+The same pattern works for every file in `src/`. Just swap the name.
+
+== How to use this repo
+
+. Read link:docs/00-why-and-intuition.adoc[doc 00] first. Do not skip it. The
+  intuition there, wide and shallow beats tall and skinny, is what makes everything
+  else click.
+. For each later doc, read it, then build and run its companion `.cpp` file and
+  watch the output. Tinker with the code. Change the order. Insert your own keys.
+. When you reach link:docs/05-putting-it-together.adoc[doc 05], run the capstone and
+  trace one `put` that causes a split, and one `erase` that causes a merge, in your
+  head.
+. Finish with link:docs/08-going-further.adoc[doc 08] for the exercises and pointers
+  to real systems and papers.
+
+== A note on scope and correctness
+
+The code targets C++17 and was compiled and run with `g++` 13.3 using
+`-std=c++17 -O2 -Wall -Wextra` with zero warnings. It is an *in-memory* teaching
+structure that uses raw pointers for clarity rather than a production paged engine.
+The core algorithm was checked two ways: an invariant validator that verifies every
+B+ tree property, and a randomized stress test that ran hundreds of thousands of
+mixed insert and delete operations across several tree orders and confirmed the
+tree's behavior matched `std::map` exactly, including range scans. Where the code
+simplifies for teaching, the comments and link:docs/08-going-further.adoc[doc 08]
+say so plainly.
+
+Take your time. Storage engines reward patient reading.

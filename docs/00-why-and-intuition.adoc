@@ -1,0 +1,178 @@
+= 00. Why B+ Trees Exist, and the Intuition Behind Them
+:toc: left
+:toclevels: 3
+:icons: font
+:sectnums:
+
+This is the most important document in the repo. Everything else is mechanics.
+This is the idea. Read it slowly.
+
+== The job an index has to do
+
+A database stores rows, but to find a row quickly it needs an *index*: a
+structure that, given a key, leads you to the data fast, and that also supports
+walking keys *in order* for range queries. At minimum an index must support:
+
+* `find(key)`: locate the value (or the row) for a key.
+* `insert(key, value)`: add a new key, keeping everything findable.
+* `delete(key)`: remove a key.
+* `range(lo, hi)`: walk every key from `lo` to `hi` *in sorted order*.
+
+A *key* and a *value* are just bytes. The hard part is not the interface. The
+hard part is doing all of this *fast*, for *far more data than fits in memory*,
+where the data lives on *disk*.
+
+[NOTE]
+====
+*RAM* (Random Access Memory) is the fast, volatile memory your program runs in;
+it is wiped on power loss. *Disk* (an SSD or hard drive) is slower but keeps data
+across restarts, and it is where a database's indexes and tables actually live
+because they are too big for RAM. The entire design of the B+ tree is a response
+to one question: how do you keep an ordered index fast when it lives on disk?
+====
+
+== Why not just use a sorted array?
+
+Put every key/value pair in one big sorted array. Reads are wonderful: binary
+search finds any key in O(log n) steps. But insert a key that belongs in the
+middle, and you must shove every later element over by one to make room. On a
+large on-disk array that is potentially millions of bytes moved for a single
+insert. Sorted arrays give great reads and catastrophic writes.
+
+== Why not just use a binary search tree?
+
+A *binary search tree* (BST) fixes insertion: each node has up to two children,
+smaller keys to the left, larger to the right, and inserting is just linking in a
+new node. A *balanced* BST (like a red-black tree) keeps lookups at O(log n).
+
+This is exactly right *in memory*, and it is what `std::map` uses. But on disk it
+falls apart, for one reason: a BST is *tall and skinny*. Each node holds one key
+and has two children, so a tree of a million keys is about 20 levels deep. If each
+node sits on a different disk page, a single lookup performs about 20 page reads.
+And a page read is thousands of times slower than an in-memory comparison. Twenty
+disk reads per lookup is a disaster.
+
+[IMPORTANT]
+====
+On disk, the cost that dominates is the *number of pages you must read*, not the
+number of comparisons you do. A page read is enormously slower than any work the
+CPU does in memory. So the goal of an on-disk index is to be as *shallow* as
+possible: touch as few pages as you can per lookup.
+====
+
+== The key idea: make each node huge
+
+Here is the whole insight of the B-tree family in one move:
+
+[IMPORTANT]
+====
+Do not give each node two children. Give it *hundreds*. Make each node exactly
+the size of one disk page, packed with hundreds of keys and hundreds of child
+pointers. Then the tree becomes extremely *wide and shallow*, so a lookup crosses
+only a handful of pages.
+====
+
+Think about the arithmetic. If every node has a *fanout* (number of children) of
+say 500, then:
+
+* one level holds up to 500 leaves,
+* two levels hold up to 500 * 500 = 250,000,
+* three levels hold up to 125,000,000,
+* four levels hold up to 62,500,000,000.
+
+So a tree only *four levels deep* can index tens of billions of keys, and a
+lookup reads at most four pages. That shallowness, bought by making nodes wide, is
+the entire reason the B-tree family rules on-disk indexing. You will see this
+exact calculation, with real page sizes, in link:06-on-disk-pages.adoc[doc 06].
+
+== B-tree versus B+ tree: the "+" matters
+
+The original *B-tree* (Bayer and McCreight, 1972) stores values in *every* node,
+internal and leaf alike. The *B+ tree* is a refinement that makes two changes,
+and both matter enough that essentially all databases use the B+ variant:
+
+. *All values live in the leaves.* Internal nodes hold *only keys*, used purely as
+  *signposts* to route a search ("keys below 500 go left, else go right"). Because
+  internal nodes carry no values, they pack in more signposts per page, which
+  raises fanout, which makes the tree even shallower.
+. *The leaves are linked together* in a left-to-right chain. Once a search finds
+  the leaf where a range begins, it can walk the chain to read the rest of the
+  range in order, without ever climbing back up the tree. This makes range scans,
+  the `range(lo, hi)` operation, extremely fast.
+
+[NOTE]
+====
+Read the name literally: the "B" is for the balanced, high-fanout B-tree; the "+"
+signals the leaf-only values and the linked leaf chain. When someone says "the
+database uses a B-tree index", they almost always mean a B+ tree.
+====
+
+== The invariants that keep it fast
+
+A B+ tree earns its guarantees by maintaining a few rules at all times:
+
+* *Perfectly balanced*: every leaf is at the exact same depth. The tree never has
+  a long branch and a short branch. This is what keeps every lookup the same cost.
+* *Bounded fill*: with *order* m (the maximum number of children per node), every
+  node holds at most m-1 keys, and every node except the root holds at least about
+  half that many. The "at least half full" rule is what keeps the tree from
+  degenerating into something tall and sparse.
+* *Sorted*: keys within every node are sorted, and the signposts correctly divide
+  the key ranges of the children.
+
+The magic is that the tree maintains these rules *itself*, through two operations
+you will build: *splitting* an overfull node on insert
+(link:02-insertion-and-splits.adoc[doc 02]) and *borrowing* or *merging* an
+underfull node on delete (link:03-deletion-and-merging.adoc[doc 03]). You never
+rebalance by hand.
+
+== An everyday analogy: a well-organized filing system
+
+Picture a huge filing system with a receptionist, a few floor directories, and
+many filing cabinets.
+
+* You want a file. You ask the *receptionist* (the root). She does not have files,
+  just a sign: "names A to F, floor 1; G to M, floor 2; ...". One glance sends you
+  to the right floor.
+* On that floor, a *floor directory* (an internal node) has a finer sign: "Ga to
+  Gm, aisle 3; Gn to Gz, aisle 4". Another glance sends you to the right aisle.
+* In that *aisle* (a leaf) you find the actual files, sorted, and you grab yours.
+
+You crossed only three signs to reach any file among millions, because each sign
+had many options (high fanout). And because the aisles are laid out in order with
+a walkway connecting them (the leaf chain), "give me every file from Gm to Hp" is
+just: find the start, then walk the aisles in order. That is a B+ tree.
+
+== When a B+ tree is the right choice (and when it is not)
+
+B+ trees are the default on-disk index for a reason: they give balanced O(log n)
+lookups, inserts, and deletes, *plus* fast in-order range scans, all while keeping
+the tree shallow. They shine for read-heavy and mixed workloads, for anything that
+needs ordered access or range queries, and for primary-key and secondary indexes
+in relational databases.
+
+They have one notable weakness: *write amplification under heavy random writes*.
+Because a B+ tree updates its pages *in place*, a storm of random inserts and
+updates scatters small writes across many pages, which is the expensive kind of
+disk write.
+
+[TIP]
+====
+That weakness is exactly the problem the *LSM tree* (Log-Structured Merge-tree)
+attacks, by buffering writes in memory and flushing them sequentially. If you have
+read the sibling guide, *lsm-tree-from-scratch*, this is the other side of the
+same coin: B+ trees bias toward reads and in-place updates, LSM trees bias toward
+writes. A database engineer's job is knowing both and picking the right one.
+Modern systems even combine them: many databases offer both a B+ tree and an LSM
+storage engine, and some LSM engines use B+ tree-like structures inside their
+on-disk files.
+====
+
+== Where to go next
+
+You have the intuition: wide, shallow, balanced, values in linked leaves. The rest
+of the repo turns that into working code. Start with the shape of a node and how a
+search walks the tree:
+
+* Next: link:01-node-anatomy-and-search.adoc[01. Node Anatomy and Search]
+* Lost on a term? link:07-glossary.adoc[The Glossary] has them all.

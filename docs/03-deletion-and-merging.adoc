@@ -1,0 +1,162 @@
+= 03. Deletion and Merging
+:toc: left
+:toclevels: 3
+:icons: font
+:sectnums:
+
+Companion code: `src/03_bplus_delete.cpp`
+
+[source,bash]
+----
+g++ -std=c++17 -O2 -o bin/03_bplus_delete src/03_bplus_delete.cpp
+./bin/03_bplus_delete
+----
+
+== The mirror image of insertion
+
+Insertion worried about nodes that get too *full* and fixed them by *splitting*.
+Deletion worries about nodes that get too *empty* and fixes them by *borrowing* or
+*merging*. It is the harder operation because there are more cases, but the shape
+is a clean mirror of insertion once you see it.
+
+Deleting a key has two steps:
+
+. *Find the leaf* and remove the key and its value.
+. *If the leaf now underflows* (drops below the minimum number of keys), repair it,
+  and let the repair ripple upward as far as it needs to.
+
+[NOTE]
+====
+*Underflow* is the delete-time counterpart of overflow. With order m, a non-root
+node must keep at least a minimum number of keys, `floor((m-1)/2)` in this repo, so
+that the tree stays at least about half full and cannot degenerate into something
+tall and sparse. The root is exempt: it is allowed to be nearly empty, because the
+tree must be able to shrink. When a node falls below the minimum, we must repair
+it before the operation finishes.
+====
+
+== Repair one: borrow from a sibling (a rotation)
+
+If an *adjacent sibling* has more than the minimum number of keys, it can spare
+one. We move a key across, through the parent, and update the parent's separator to
+match the new boundary. This is often called a *rotation* because a key rotates
+from the sibling, through the parent, into the needy node.
+
+Borrowing is the preferred repair because it is cheap: no node is destroyed, the
+parent's child count does not change, and so the repair *stops right here* and
+never ripples further up.
+
+[source,cpp]
+----
+// leaf borrowing from its left sibling
+child->keys.insert(child->keys.begin(), left->keys.back());
+child->values.insert(child->values.begin(), left->values.back());
+left->keys.pop_back(); left->values.pop_back();
+parent->keys[ci - 1] = child->keys.front();  // fix the separator
+----
+
+== Repair two: merge two nodes (a coalesce)
+
+If *no* adjacent sibling can spare a key (they are all at the minimum), borrowing
+is impossible. Instead we *merge*: fold the underfull node and a sibling back into
+a single node. For leaves that is a plain concatenation of their keys and values.
+For internal nodes we must also *pull the parent's separator down* to sit between
+the two merged halves, because that separator was the boundary between them.
+
+A merge removes one child from the parent. That may leave the *parent* underfull,
+so the repair can *cascade upward*, exactly the way an insert's split could cascade
+upward.
+
+[IMPORTANT]
+====
+The asymmetry from insertion reappears here, reversed. An internal *split* moved a
+key *up* into the parent; an internal *merge* pulls a separator *down* out of the
+parent. Splitting and merging are inverses: one raises a key to become a signpost,
+the other retires a signpost back into the body of a node.
+====
+
+[source,cpp]
+----
+// internal node merging into its left sibling: pull the separator down
+left->keys.push_back(parent->keys[ci - 1]);        // separator comes down
+left->keys.insert(left->keys.end(), child->keys.begin(), child->keys.end());
+left->children.insert(left->children.end(),
+                      child->children.begin(), child->children.end());
+delete child;
+parent->keys.erase(parent->keys.begin() + (ci - 1));
+parent->children.erase(parent->children.begin() + ci);
+----
+
+== Getting shorter: the root shrink
+
+Cascading merges can eventually consume a whole level. If the root is an internal
+node and merging leaves it with a *single child*, the root has become a useless
+pass-through. We delete it and promote its one child to be the new root. The tree
+loses exactly one level.
+
+[source,cpp]
+----
+if (!root_->leaf && root_->children.size() == 1) {
+    Node* only = root_->children.front();
+    delete root_;
+    root_ = only;                 // tree is now one level shorter
+}
+----
+
+[NOTE]
+====
+This is the exact mirror of the root split from
+link:02-insertion-and-splits.adoc[doc 02]. A root split was the only way the tree
+grew taller; a root shrink is the only way it gets shorter. Both change the height
+of the *entire* tree at once, which is why all leaves stay at a common depth and
+the tree remains perfectly balanced through any mix of inserts and deletes.
+====
+
+== The recursive shape of delete
+
+Like insert, delete is one recursive function. Each internal node recurses into
+the correct child, and *after* the recursion returns, it checks whether that child
+underflowed and, if so, repairs it (which is where borrow or merge happens). The
+parent does the repairing because only the parent can see the child's siblings and
+separators:
+
+[source,cpp]
+----
+bool erase_rec(Node* n, int key) {
+    if (n->leaf) { /* remove key/value if present; report found */ }
+    int ci = /* which child covers key */;
+    bool found = erase_rec(n->children[ci], key);
+    if (found && n->children[ci]->keys.size() < min_keys())
+        fix_child(n, ci);        // borrow or merge, possibly cascading
+    return found;
+}
+----
+
+`fix_child` contains the four cases you saw above (borrow-left, borrow-right,
+merge-left, merge-right), branching once on whether the child is a leaf or an
+internal node, since leaves move values while internal nodes move child pointers
+and pull down a separator.
+
+== Reading the output
+
+The demo runs in two phases and *revalidates every B+ tree invariant after every
+single deletion*, so you can trust that each step left a correct tree.
+
+* *Phase 1* uses a small tree (keys 1..16) and prints it in full after each delete,
+  so you can watch leaf borrows and leaf merges happen.
+* *Phase 2* builds a taller tree (keys 1..40, four levels deep) and deletes from the
+  top down, which forces the harder events: internal-node merges and repeated root
+  shrinks, until the tree collapses from height 4 back down to height 1. The
+  running commentary announces each borrow, each merge, and each shrink.
+
+The closing line confirms the point: through borrows, merges, cascades, and
+shrinks, the tree stayed balanced and valid the entire time.
+
+== Where to go next
+
+You can now insert and delete while the tree keeps itself balanced. Next comes the
+feature that makes the B+ tree special among balanced trees: the linked leaves and
+the fast range scans they enable.
+
+* Next: link:04-range-scans-and-leaf-links.adoc[04. Range Scans and Leaf Links]
+* Previous: link:02-insertion-and-splits.adoc[02. Insertion and Splits]
